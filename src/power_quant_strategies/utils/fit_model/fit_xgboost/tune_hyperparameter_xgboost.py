@@ -8,6 +8,7 @@ import joblib
 import optuna
 import pandas as pd
 
+from power_quant_strategies.utils.evaluate_model.calculate_position import calculate_position
 from power_quant_strategies.utils.evaluate_model.evaluate_classification_metrics import evaluate_classification_metrics
 from power_quant_strategies.utils.evaluate_model.evaluate_trading_metrics import evaluate_trading_metrics
 from power_quant_strategies.utils.fit_model.find_optimal_threshold_and_maximum_pnl import find_optimal_threshold_and_maximum_pnl
@@ -199,12 +200,14 @@ def _objective(
         split="valid",
         save_path=None,
     )
-    threshold_test, maximum_pnl_test = find_optimal_threshold_and_maximum_pnl(
+    # the test split is traded with the threshold of the validation split; its own best threshold is only known in hindsight
+    _, maximum_pnl_test = find_optimal_threshold_and_maximum_pnl(
         data=data_test,
         column_name_target=column_name_target,
         split="test",
         save_path=None,
     )
+    data_test["position"] = calculate_position(preds=data_test["preds"], threshold=threshold_valid, preds_reference=data_valid["preds"])
 
     # evaluate classification metrics
     classification_metrics_train = evaluate_classification_metrics(
@@ -227,7 +230,7 @@ def _objective(
         y_true=data_test[[column_name_target]],
         y_pred=data_test[["preds"]],
         sample_weight=data_test[["sample_weight"]],
-        threshold=threshold_test,
+        threshold=threshold_valid,
         split="test",
         save_path=None,
     )
@@ -251,7 +254,6 @@ def _objective(
         data=data_test,
         column_name_target=column_name_target,
         split="test",
-        threshold=threshold_test,
         save_path=None,
     )
 
@@ -263,7 +265,7 @@ def _objective(
     # add threshold and maximum pnl to metrics
     metrics_train.loc["threshold", "Value"] = threshold_train
     metrics_valid.loc["threshold", "Value"] = threshold_valid
-    metrics_test.loc["threshold", "Value"] = threshold_test
+    metrics_test.loc["threshold", "Value"] = threshold_valid
     metrics_train.loc["maximum_pnl", "Value"] = maximum_pnl_train
     metrics_valid.loc["maximum_pnl", "Value"] = maximum_pnl_valid
     metrics_test.loc["maximum_pnl", "Value"] = maximum_pnl_test

@@ -8,6 +8,9 @@ class BaseSettings(BaseModel):
 
     percentage_train_hyperparameter_tuning: float = 0.6
     percentage_valid_hyperparameter_tuning: float = 0.2
+    percentage_selection: float = 0.3
+    n_days_sliding_window: int = 183
+    n_days_gap: int = 1
     column_name_entry: str = "da_price"
     column_name_exit: str = "imb_price"
     column_name_target: str = "target"

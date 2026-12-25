@@ -31,7 +31,7 @@ def evaluate_classification_metrics(  # noqa: C901
     y_pred: pd.DataFrame,
     split: str,
     sample_weight: pd.DataFrame = None,
-    threshold: float = 0.5,
+    threshold: float | pd.Series = 0.5,
     save_path: Union[str, None] = os.getcwd(),
 ) -> pd.DataFrame:
     """
@@ -41,7 +41,7 @@ def evaluate_classification_metrics(  # noqa: C901
     :param y_pred: Predicted binary labels or probabilities.
     :param split: Defines the split (train, valid, test)
     :param sample_weight: Optional sample weights.
-    :param threshold: Optional threshold.
+    :param threshold: Optional threshold, one value or one value per row.
     :param save_path: Directory to save the metrics
     :return: Classification metrics with metric names as the index and their values in a column named "Value".
     """
@@ -63,8 +63,8 @@ def evaluate_classification_metrics(  # noqa: C901
     y_proba = y_pred
 
     # ensure integer values
-    y_true = y_true >= threshold
-    y_pred = y_pred >= threshold
+    y_true = y_true >= 0.5
+    y_pred = y_pred >= np.asarray(threshold)
 
     # initialize metrics dict to be later transformed to a pd.DataFrame
     metrics = {}

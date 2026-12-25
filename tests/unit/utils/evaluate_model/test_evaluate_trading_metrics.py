@@ -36,6 +36,20 @@ def test_losing_trades_lower_profit_factor_and_cause_drawdown():
     assert metrics["max_draw_down"] == pytest.approx(3.0)
 
 
+def test_given_positions_are_used_as_they_are():
+    data = _data(preds=[0.9, 0.1], target=[1, 1], sample_weight=[10.0, 4.0]).assign(position=[0.5, -2.0])
+
+    metrics = evaluate_trading_metrics(data, column_name_target="target", split="test", save_path=None)["Value"]
+
+    assert metrics["pnl_long"] == pytest.approx(5.0)
+    assert metrics["pnl_short"] == pytest.approx(-8.0)
+
+
+def test_needs_positions_or_threshold():
+    with pytest.raises(ValueError, match="threshold"):
+        evaluate_trading_metrics(_data([0.9], [1], [1.0]), column_name_target="target", split="test", save_path=None)
+
+
 def test_metrics_are_sorted_and_saved(trading_data, results_dir):
     metrics = evaluate_trading_metrics(trading_data, column_name_target="target", split="valid", threshold=0.5, save_path=results_dir)
 

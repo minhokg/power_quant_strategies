@@ -28,8 +28,8 @@ def main_tune_hyperparameter(data: pd.DataFrame, settings: BaseSettings) -> dict
     if not isinstance(data.index, pd.DatetimeIndex):
         data.index = pd.to_datetime(data.index)
 
-    # shuffle the dataset before splitting to create random
-    data_train_valid_test = data.sample(frac=1, random_state=settings.random_state)
+    # split by time, so that every trial is scored on days after the ones it was trained on
+    data_train_valid_test = data.sort_index()
 
     # compute split indices
     end_train = int(len(data_train_valid_test) * settings.percentage_train_hyperparameter_tuning)

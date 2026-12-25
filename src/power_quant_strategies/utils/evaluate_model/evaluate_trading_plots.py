@@ -1,6 +1,7 @@
 import os
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 from power_quant_strategies.utils.helper.shorten_path import shorten_path
@@ -10,27 +11,22 @@ def evaluate_trading_plots(data: pd.DataFrame, save_path: str = os.getcwd()) -> 
     """
     Evaluate trading plots.
 
-    :param data: Original data
+    :param data: Test data with columns 'preds', 'threshold_train_valid', 'position' and 'spread_realized'
     :param save_path: Directory to save the plot
     :return: None
     """
-    # calculate spread, trading_direction, and bet_size
+    # positions were set in the walk forward with information known before each test day
     data_copy = data.copy()
     data_copy = data_copy.sort_index()
-    data_copy["bet_size"] = (data_copy["preds"] - data_copy["threshold_train_valid"]) / (data_copy["preds"].max() - data_copy["threshold_train_valid"]) * (
-        data_copy["preds"] >= data_copy["threshold_train_valid"]
-    ) + (data_copy["preds"] - data_copy["threshold_train_valid"]) / (data_copy["preds"].min() - data_copy["threshold_train_valid"]) * (data_copy["preds"] <= data_copy["threshold_train_valid"])
-
-    # calculate trading direction
-    data_copy.loc[data_copy["preds"] >= data_copy["threshold_train_valid"], "trading_direction"] = 1
-    data_copy.loc[data_copy["preds"] < data_copy["threshold_train_valid"], "trading_direction"] = -1
+    data_copy["bet_size"] = data_copy["position"].abs()
+    data_copy["trading_direction"] = np.where(data_copy["preds"] >= data_copy["threshold_train_valid"], 1, -1)
 
     # set spread_always initially to realized spread
     data_copy["spread_always"] = data_copy["spread_realized"]
 
     # calculate pnl
-    data_copy["pnl_long"] = data_copy["spread_realized"] * (data_copy["trading_direction"] == 1) * data_copy["bet_size"] / data_copy["bet_size"].mean()
-    data_copy["pnl_short"] = data_copy["spread_realized"] * (data_copy["trading_direction"] == -1) * data_copy["bet_size"] * (-1) / data_copy["bet_size"].mean()
+    data_copy["pnl_long"] = data_copy["spread_realized"] * data_copy["position"].clip(lower=0)
+    data_copy["pnl_short"] = data_copy["spread_realized"] * data_copy["position"].clip(upper=0)
     data_copy["pnl"] = data_copy["pnl_long"] + data_copy["pnl_short"]
 
     # calculate cumulative pnl
