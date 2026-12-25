@@ -6,7 +6,7 @@ import requests
 
 from power_quant_strategies.utils.load_data.load_data_from_open_meteo import load_data_from_open_meteo
 
-HOURLY = {"time": ["2026-01-01T00:00", "2026-01-01T01:00"], "temperature_2m": [1.5, 2.0], "wind_speed_10m": [3.0, 4.0]}
+HOURLY = {"time": ["2026-01-01T00:00", "2026-01-01T01:00"], "temperature_2m_previous_day2": [1.5, 2.0], "wind_speed_10m_previous_day2": [3.0, 4.0]}
 
 
 def _response(payload=None):
@@ -17,14 +17,16 @@ def _response(payload=None):
 
 
 @patch("power_quant_strategies.utils.load_data.load_data_from_open_meteo.requests.get")
-def test_historic_dates_use_the_archive_api(mock_get):
+def test_loads_forecasts_that_were_known_two_days_before(mock_get):
     mock_get.return_value = _response()
 
     data = load_data_from_open_meteo(pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-02"), latitude=48.1, longitude=11.6, timeout=5)
 
     url = mock_get.call_args.args[0]
     params = mock_get.call_args.kwargs["params"]
-    assert url == "https://archive-api.open-meteo.com/v1/archive"
+    assert url == "https://previous-runs-api.open-meteo.com/v1/forecast"
+    # no plain variable: that would be the latest forecast, not the one known before delivery
+    assert all(variable.endswith("_previous_day2") for variable in params["hourly"])
     assert (params["start_date"], params["end_date"]) == ("2026-01-01", "2026-01-02")
     assert (params["latitude"], params["longitude"]) == (48.1, 11.6)
     assert mock_get.call_args.kwargs["timeout"] == 5
@@ -34,14 +36,10 @@ def test_historic_dates_use_the_archive_api(mock_get):
     assert data.loc[pd.Timestamp("2026-01-01 01:00", tz="Europe/Berlin"), "temperature_2m"] == 2.0
 
 
-@patch("power_quant_strategies.utils.load_data.load_data_from_open_meteo.requests.get")
-def test_recent_dates_use_the_forecast_api(mock_get):
-    mock_get.return_value = _response()
-    today = pd.Timestamp.now().floor("D")
-
-    load_data_from_open_meteo(today - pd.Timedelta(days=1), today + pd.Timedelta(days=2))
-
-    assert mock_get.call_args.args[0] == "https://api.open-meteo.com/v1/forecast"
+@pytest.mark.parametrize(("start", "lead_days", "message"), [("2023-12-31", 2, "archived"), ("2026-01-01", 0, "lead_days"), ("2026-01-01", 8, "lead_days")])
+def test_impossible_requests_are_refused(start, lead_days, message):
+    with pytest.raises(ValueError, match=message):
+        load_data_from_open_meteo(pd.Timestamp(start), pd.Timestamp("2026-01-02"), lead_days=lead_days)
 
 
 @patch("power_quant_strategies.utils.load_data.load_data_from_open_meteo.requests.get")

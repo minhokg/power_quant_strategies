@@ -5,21 +5,27 @@ from typing import Union
 import numpy as np
 import pandas as pd
 
+from power_quant_strategies.utils.evaluate_model.calculate_position import calculate_position
+
 
 def evaluate_trading_metrics(
     data: pd.DataFrame,
     column_name_target: str,
     split: str,
-    threshold: float,
+    threshold: float | None = None,
     save_path: Union[str, None] = os.getcwd(),
 ) -> pd.DataFrame:
     """
     Evaluate trading metrics.
 
-    :param data: Original data with columns 'sample_weight', 'preds' and column_name_target.
+    If the data has a column 'position', it is evaluated as it is. Out-of-sample data must have it, see calculate_position.
+    Otherwise the positions are calculated from the scores in ``data`` itself. That is only valid in sample.
+
+    :param data: Original data with columns 'sample_weight', 'preds' and column_name_target, and optionally 'position'.
     :param column_name_target: Defines the target column name.
     :param split: Defines the cross validation split.
-    :param threshold: Sets the threshold above with to go long and below which to go short.
+    :param threshold: Score above which to go long and below which to go short. Only used without a position column.
+    :raises ValueError: If there is neither a position column nor a threshold.
     :param save_path: Defines where to save the results.
     :return: trading metrics with metric names as the index and their values in a column named "Value"
     """
@@ -37,12 +43,12 @@ def evaluate_trading_metrics(
 
     # calculate helper variables
     data_copy["spread"] = (2 * data_copy[column_name_target] - 1) * data_copy["sample_weight"]
-    data_copy["trading_direction"] = 2 * (data_copy["preds"] >= threshold) - 1
-    data_copy["bet_size"] = (data_copy["preds"] - threshold) / (data_copy["preds"].max() - threshold) * (data_copy["preds"] >= threshold) + (data_copy["preds"] - threshold) / (
-        data_copy["preds"].min() - threshold
-    ) * (data_copy["preds"] <= threshold)
-    data_copy["pnl_long"] = data_copy["spread"] * (data_copy["trading_direction"] == 1) * data_copy["bet_size"] / data_copy["bet_size"].mean()
-    data_copy["pnl_short"] = data_copy["spread"] * (data_copy["trading_direction"] == -1) * data_copy["bet_size"] * (-1) / data_copy["bet_size"].mean()
+    if "position" not in data_copy.columns:
+        if threshold is None:
+            raise ValueError("data has no position column, so a threshold is needed")
+        data_copy["position"] = calculate_position(preds=data_copy["preds"], threshold=threshold, preds_reference=data_copy["preds"])
+    data_copy["pnl_long"] = data_copy["spread"] * data_copy["position"].clip(lower=0)
+    data_copy["pnl_short"] = data_copy["spread"] * data_copy["position"].clip(upper=0)
     data_copy["pnl"] = data_copy["pnl_long"] + data_copy["pnl_short"]
     # we scale the mean pnl per day with the number of observation per day
     # this is because this function might also be called with data that is incomplete (think of training set with shuffle = True)

@@ -6,6 +6,7 @@ from typing import Union
 import pandas as pd
 from joblib import Parallel, delayed
 
+from power_quant_strategies.utils.evaluate_model.calculate_position import calculate_position
 from power_quant_strategies.utils.evaluate_model.check_model_score_vs_spread_dependency import check_model_score_vs_spread_dependency
 from power_quant_strategies.utils.evaluate_model.evaluate_classification_metrics import evaluate_classification_metrics
 from power_quant_strategies.utils.evaluate_model.evaluate_trading_metrics import evaluate_trading_metrics
@@ -24,6 +25,7 @@ def _process_walk_forward_period(
     shuffle: bool = True,
     percentage_train: float = 0.8,
     n_days_sliding_window: int = 183,
+    n_days_gap: int = 1,
     n_estimators: int = 500,
     early_stopping_rounds: int = 10,
     verbose: Union[bool, int, None] = False,
@@ -34,7 +36,8 @@ def _process_walk_forward_period(
     Train and evaluate one walk-forward period.
 
     Trains on ``n_days_sliding_window`` days starting at day ``i_days_walk_forward`` (split into train and valid) and
-    tests on the single day that follows.
+    tests on the single day that follows ``n_days_gap`` days later. Threshold and bet sizes of the test day come from train
+    and valid only.
 
     :param i_days_walk_forward: Index of the first day of the sliding window.
     :param n_days_walk_forward: Total number of walk-forward periods (for logging).
@@ -44,6 +47,7 @@ def _process_walk_forward_period(
     :param shuffle: Defines whether to shuffle train and valid before splitting in train and valid.
     :param percentage_train: Share of the sliding window used for training; the rest is validation.
     :param n_days_sliding_window: Number of days used for training and validation.
+    :param n_days_gap: Number of days left out between the sliding window and the test day.
     :param n_estimators: Number of trees.
     :param early_stopping_rounds: Number of rounds without improvement before training stops.
     :param verbose: Defines whether to display the progress of early stopping.
@@ -72,8 +76,9 @@ def _process_walk_forward_period(
     data_train = data_train_valid.iloc[:end_train].copy()
     data_valid = data_train_valid.iloc[end_train:].copy()
 
-    # define the test window as the days immediately following the sliding window
-    test_days = days[end_day_index : end_day_index + 1]
+    # define the test day, leaving out the days whose exit prices are not known yet when the test day is traded
+    test_day_index = end_day_index + n_days_gap
+    test_days = days[test_day_index : test_day_index + 1]
     data_test = data[data.index.normalize().isin(test_days)].copy()
 
     # give user feedback with
@@ -109,12 +114,17 @@ def _process_walk_forward_period(
         split="valid",
         save_path=None,
     )
+    # best threshold of the test day: only known in hindsight, reported as an upper bound and never traded
     threshold_test, maximum_pnl_test = find_optimal_threshold_and_maximum_pnl(
         data=data_test,
         column_name_target=column_name_target,
         split="test",
         save_path=None,
     )
+
+    # the test day is traded with the threshold of train and valid and with bet sizes scaled by the validation scores
+    threshold_train_valid, _ = find_optimal_threshold_and_maximum_pnl(data=pd.concat(objs=[data_train, data_valid], axis=0), column_name_target=column_name_target, split="train_valid", save_path=None)
+    position_test = calculate_position(preds=data_test["preds"], threshold=threshold_train_valid, preds_reference=data_valid["preds"])
 
     # evaluate classification metrics
     classification_metrics_train = evaluate_classification_metrics(
@@ -124,15 +134,13 @@ def _process_walk_forward_period(
         y_true=data_valid[[column_name_target]], y_pred=data_valid[["preds"]], sample_weight=data_valid[["sample_weight"]], threshold=threshold_valid, split="valid", save_path=None
     )
     classification_metrics_test = evaluate_classification_metrics(
-        y_true=data_test[[column_name_target]], y_pred=data_test[["preds"]], sample_weight=data_test[["sample_weight"]], threshold=threshold_test, split="test", save_path=None
+        y_true=data_test[[column_name_target]], y_pred=data_test[["preds"]], sample_weight=data_test[["sample_weight"]], threshold=threshold_train_valid, split="test", save_path=None
     )
 
     # trading metrics
     trading_metrics_train = evaluate_trading_metrics(data=data_train, column_name_target=column_name_target, split="train", threshold=threshold_train, save_path=None)
     trading_metrics_valid = evaluate_trading_metrics(data=data_valid, column_name_target=column_name_target, split="valid", threshold=threshold_valid, save_path=None)
-    trading_metrics_test = evaluate_trading_metrics(data=data_test, column_name_target=column_name_target, split="test", threshold=threshold_test, save_path=None)
-
-    threshold_train_valid, _ = find_optimal_threshold_and_maximum_pnl(data=pd.concat(objs=[data_train, data_valid], axis=0), column_name_target=column_name_target, split="train_valid", save_path=None)
+    trading_metrics_test = evaluate_trading_metrics(data=data_test.assign(position=position_test), column_name_target=column_name_target, split="test", save_path=None)
 
     data_train, data_valid, data_test = add_spread_realized_and_expected(
         data_train=data_train,
@@ -142,6 +150,7 @@ def _process_walk_forward_period(
     )
     data_test["threshold_train_valid"] = threshold_train_valid
     data_test["threshold_test"] = threshold_test
+    data_test["position"] = position_test
 
     return (
         data_test,
@@ -167,6 +176,7 @@ def fit_xgboost_walk_forward(
     shuffle: bool = True,
     percentage_train: float = 0.8,
     n_days_sliding_window: int = 183,
+    n_days_gap: int = 1,
     n_estimators: int = 500,
     early_stopping_rounds: int = 10,
     verbose: Union[bool, int, None] = False,
@@ -177,7 +187,9 @@ def fit_xgboost_walk_forward(
     """
     Train XGBoost with walk forward cross validation.
 
-    Every day after the first ``n_days_sliding_window`` days is predicted by a model trained on the days before it.
+    Every day is predicted by a model trained on ``n_days_sliding_window`` earlier days. When day-ahead positions for a day
+    are taken (around noon of the day before), the imbalance prices of the day before are not known yet. ``n_days_gap``
+    leaves these days out of the training window. Raise it if your exit prices are published later.
 
     :param data: Original data with features, target and sample_weight.
     :param column_name_target: Name of target column.
@@ -188,29 +200,44 @@ def fit_xgboost_walk_forward(
     :param early_stopping_rounds: Defines how many rounds of early stopping.
     :param verbose: Defines whether to display the progress of early stopping.
     :param n_days_sliding_window: Number of days used for training
+    :param n_days_gap: Number of days left out between the training window and the test day.
     :param random_state: Random seed for shuffle and XGBoost.
     :param device: Device to use for XGBoost training
     :param save_path: Directory to save plots and metrics of the whole test period, or None to skip saving.
     :return: Test data of all periods, thresholds and maximum pnl per period, per-period classification and trading
         metrics (train, valid, test), then threshold and maximum pnl of the last year and the classification and
-        trading metrics of the whole test period.
+        trading metrics of the whole test period. Test thresholds and maximum pnl are found in hindsight: they are upper
+        bounds, not results. The test metrics do not use them.
     """
     # give user feedback
     logging.info("fit xgboost walk forward")
 
     # make sure there is enough data that matches the user settings
-    assert len(data.index.normalize().unique()) > n_days_sliding_window
+    assert len(data.index.normalize().unique()) > n_days_sliding_window + n_days_gap
 
     # make sure data index is sorted to not leak future information
     data = data.sort_index()
 
     # determine how many walk forward periods there are
-    n_days_walk_forward = len(data.index.normalize().unique()) - n_days_sliding_window
+    n_days_walk_forward = len(data.index.normalize().unique()) - n_days_sliding_window - n_days_gap
 
     # run walk forward in parallel to speed things up
     results = Parallel(n_jobs=get_usable_cpu_count())(
         delayed(_process_walk_forward_period)(
-            i, n_days_walk_forward, data, column_name_target, hyperparameter, shuffle, percentage_train, n_days_sliding_window, n_estimators, early_stopping_rounds, verbose, random_state, device
+            i,
+            n_days_walk_forward,
+            data,
+            column_name_target,
+            hyperparameter,
+            shuffle,
+            percentage_train,
+            n_days_sliding_window,
+            n_days_gap,
+            n_estimators,
+            early_stopping_rounds,
+            verbose,
+            random_state,
+            device,
         )
         for i in range(n_days_walk_forward)
     )
@@ -254,7 +281,7 @@ def fit_xgboost_walk_forward(
         save_path=save_path,
     )
 
-    # get last year threshold and maximum pnl
+    # get last year threshold and maximum pnl (hindsight: upper bound, not a result)
     data_copy = data_test_all.copy()
     data_last_year = data_copy[data_copy.index >= (data_copy.index.max() - pd.DateOffset(years=1))]
     threshold_test, maximum_pnl_test = find_optimal_threshold_and_maximum_pnl(
@@ -270,7 +297,7 @@ def fit_xgboost_walk_forward(
         y_true=data_test_all[[column_name_target]],
         y_pred=data_test_all[["preds"]],
         sample_weight=data_test_all[["sample_weight"]],
-        threshold=threshold_all[["threshold_train_all", "threshold_valid_all"]].mean().mean(),
+        threshold=data_test_all["threshold_train_valid"],
         split="test",
         save_path=save_path,
     )
@@ -280,7 +307,6 @@ def fit_xgboost_walk_forward(
         data=data_test_all,
         column_name_target=column_name_target,
         split="test",
-        threshold=threshold_all[["threshold_train_all", "threshold_valid_all"]].mean().mean(),
         save_path=save_path,
     )
 

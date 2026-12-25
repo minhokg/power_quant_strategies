@@ -15,21 +15,38 @@ load data ──► explore ──► select features ──► tune hyperparame
 ENTSO-E,      stationarity,  boruta-like      Optuna + XGBoost          daily re-fit on a          trading +
 Open-Meteo    autocorr.,     importance                                 183-day sliding window     classification
               distributions                                                                         metrics, PnL plots
+                             └──── selection period: earlier days ───┘  └── backtest period: later days ──┘
 ```
 
 1. **Load**: `load_data_from_entsoe` (load / wind & solar / generation forecasts, day-ahead and imbalance prices) and
-   `load_data_from_open_meteo` (hourly weather).
+   `load_data_from_open_meteo` (hourly weather forecasts as known two days before delivery, available from 2024).
 2. **Target**: `define_target_and_sample_weights` sets `target = exit > entry` and `sample_weight = |exit − entry|`.
 3. **Explore**: `check_stationarity` (ADF, KPSS, Phillips-Perron), `check_autocorrelation` (ACF/PACF, Ljung-Box, runs
    test), `find_best_parametric_distribution_fit`.
 4. **Feature selection**: `calculate_feature_importance` compares real features with shuffled "fake" copies across
    seeds and time-series folds; `select_features` keeps the Confirmed (and, in defensive mode, Tentative) features.
 5. **Tune**: `tune_hyperparameter_xgboost` runs an Optuna search over XGBoost parameters.
-6. **Backtest**: `fit_xgboost_walk_forward` trains on a sliding window of days and tests on the next day, for every day.
+6. **Backtest**: `fit_xgboost_walk_forward` trains on a sliding window of days, skips one day and tests on the day after, for every day.
 7. **Evaluate**: `find_optimal_threshold_and_maximum_pnl`, `evaluate_trading_metrics`,
    `evaluate_classification_metrics`, `evaluate_trading_plots`.
 
 The `application/mains/` functions run steps 4–7 end to end with the settings in `BaseSettings`.
+
+## No look-ahead
+
+A backtest may only use what was known when the trade was made:
+
+- **Weather** is the forecast issued 48 hours before each hour, not the weather measured afterwards.
+- **Training labels** stop `n_days_gap` days before the test day. The imbalance prices of the day before are not known at
+  the day-ahead auction. Raise the gap if your prices are published later.
+- **Threshold and bet size** of a test day come from its own training window (`calculate_position`).
+- **Features and hyperparameters** are chosen on an earlier period than the backtest (`split_selection_and_backtest`).
+
+Columns and metrics named `threshold_test` and `maximum_pnl_test` are found in hindsight. They are upper bounds, not results.
+
+**Known limit:** ENTSO-E's day-ahead generation, wind and solar forecasts may be published after the day-ahead auction, and
+the values can be revised later. The loader returns no publication times. Check this before trusting a backtest that enters at the
+day-ahead price.
 
 ## Project structure
 
@@ -42,9 +59,9 @@ src/power_quant_strategies/
 └── utils/
     ├── load_data/        # ENTSO-E client and loader, Open-Meteo loader
     ├── explore_data/     # target definition, statistical tests, feature importance
-    ├── preprocess_data/  # feature selection
+    ├── preprocess_data/  # feature selection, split in selection and backtest period
     ├── fit_model/        # XGBoost fit / tuning / walk forward, spread and threshold helpers
-    ├── evaluate_model/   # classification and trading metrics, plots
+    ├── evaluate_model/   # positions, classification and trading metrics, plots
     └── helper/           # logging, NaN removal, path shortening, CPU count, snake case
 tests/unit/               # mirrors src/power_quant_strategies/
 ```
@@ -72,17 +89,22 @@ from power_quant_strategies.application.mains.main_tune_hyperparameter import ma
 from power_quant_strategies.application.settings.models import BaseSettings
 from power_quant_strategies.utils.explore_data.define_target_and_sample_weights import define_target_and_sample_weights
 from power_quant_strategies.utils.load_data.load_data_from_entsoe import load_data_from_entsoe
+from power_quant_strategies.utils.preprocess_data.split_selection_and_backtest import split_selection_and_backtest
 
 settings = BaseSettings(save_path="results")
 
 data = load_data_from_entsoe(start_date=pd.Timestamp("2025-01-01"), end_date=pd.Timestamp("2026-01-01"))
 data = define_target_and_sample_weights(data, column_name_entry=settings.column_name_entry, column_name_exit=settings.column_name_exit)
 
-features = main_feature_importance_and_selection(data=data, settings=settings)
-data = data[features + [settings.column_name_target, "sample_weight"]]
+# choose features and hyperparameters on earlier days than the ones that are tested
+data_selection, data_backtest = split_selection_and_backtest(
+    data, settings.percentage_selection, settings.n_days_sliding_window, settings.n_days_gap
+)
+features = main_feature_importance_and_selection(data=data_selection, settings=settings)
+columns = features + [settings.column_name_target, "sample_weight"]
 
-hyperparameter = main_tune_hyperparameter(data=data, settings=settings)
-main_train_walk_forward(data=data, settings=settings, hyperparameter=hyperparameter)
+hyperparameter = main_tune_hyperparameter(data=data_selection[columns], settings=settings)
+main_train_walk_forward(data=data_backtest[columns], settings=settings, hyperparameter=hyperparameter)
 ```
 
 ## Development

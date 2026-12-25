@@ -43,6 +43,8 @@ def main_train_walk_forward(data: pd.DataFrame, settings: BaseSettings, hyperpar
         column_name_target=settings.column_name_target,
         hyperparameter=hyperparameter,
         shuffle=settings.shuffle,
+        n_days_sliding_window=settings.n_days_sliding_window,
+        n_days_gap=settings.n_days_gap,
         n_estimators=settings.n_estimators,
         early_stopping_rounds=settings.early_stopping_rounds,
         verbose=settings.verbose,

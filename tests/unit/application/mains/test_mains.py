@@ -49,6 +49,9 @@ def test_tune_hyperparameter_splits_and_returns_best_params(monkeypatch, setting
     assert result == {"eta": 0.1, "max_depth": 4}
     assert (len(seen["data_train"]), len(seen["data_valid"]), len(seen["data_test"])) == (57, 19, 20)  # 60/20/20 of 96
     assert isinstance(seen["data_train"].index, pd.DatetimeIndex)
+    # split by time: trained on the past, scored on the future
+    assert seen["data_train"].index.max() < seen["data_valid"].index.min()
+    assert seen["data_valid"].index.max() < seen["data_test"].index.min()
     assert seen["device"] == "cuda"
     assert data.index.equals(original_index)  # the caller's data is not changed
 
@@ -70,4 +73,5 @@ def test_train_walk_forward_uses_settings(monkeypatch, settings, trading_data, t
     assert {p.name for p in save_path.iterdir()} == {"01_explore_data", "02_fit_model", "03_evaluate_model"}
     assert (seen["n_estimators"], seen["early_stopping_rounds"], seen["random_state"], seen["device"]) == (7, 3, 1, "cuda")
     assert seen["hyperparameter"] == {"max_depth": 3}
+    assert (seen["n_days_sliding_window"], seen["n_days_gap"]) == (183, 1)
     assert plotted == [("data_test_all", str(save_path))]
